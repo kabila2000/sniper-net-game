@@ -1,0 +1,460 @@
+
+(() => {
+    "use strict";
+
+    const SERVER_URL = "http://localhost:3000";
+    const socket = io(SERVER_URL, {
+        reconnection: true,
+        timeout: 10000
+    });
+
+    // Website elements
+    const statusText = document.getElementById("status");
+    const connectionDot = document.getElementById("connection-dot");
+    const nameInput = document.getElementById("player-name");
+    const roomInput = document.getElementById("room-code-input");
+    const hostButton = document.getElementById("host-game");
+    const joinButton = document.getElementById("join-game");
+    const leaveButton = document.getElementById("leave-game");
+    const multiplayerStatus = document.getElementById("multiplayer-status");
+    const roomDisplay = document.getElementById("display-room-code");
+    const playerList = document.getElementById("player-list");
+    const copyButton = document.getElementById("copy-code");
+
+    const form = document.getElementById("command-form");
+    const commandInput = document.getElementById("command");
+    const output = document.getElementById("output");
+
+    let currentRoom = null;
+    let currentPlayers = [];
+    let hostId = null;
+
+    const remotePlayers = new Map();
+
+    // Command history for the console input.
+    const history = [];
+    let historyIndex = 0;
+
+    const MAX_OUTPUT_LINES = 500;
+    const outputLines = [];
+
+    function message(text, type = "system") {
+        const line = document.createElement("div");
+        line.className = "console-line console-line-" + type;
+        line.textContent = text;
+        output.appendChild(line);
+
+        outputLines.push(line);
+        while (outputLines.length > MAX_OUTPUT_LINES) {
+            const old = outputLines.shift();
+            if (old.parentNode) {
+                old.parentNode.removeChild(old);
+            }
+        }
+
+        output.scrollTop = output.scrollHeight;
+    }
+
+    function clearOutput() {
+        output.replaceChildren();
+        outputLines.length = 0;
+    }
+
+    function setStatus(text) {
+        multiplayerStatus.textContent = text;
+    }
+
+    function playerName() {
+        return nameInput.value.trim().slice(0, 20) || "Player";
+    }
+
+    function updateConnection(connected) {
+        statusText.textContent = connected
+            ? "Connected to multiplayer server"
+            : "Disconnected from multiplayer server";
+
+        connectionDot.classList.toggle("online", connected);
+
+        hostButton.disabled = !connected;
+        joinButton.disabled = !connected;
+    }
+
+    function renderPlayers(room) {
+        if (!room) return;
+
+        currentRoom = room.code;
+        hostId = room.hostId;
+        currentPlayers = room.players || [];
+
+        roomDisplay.textContent = room.code;
+        roomInput.value = room.code;
+        copyButton.disabled = false;
+        leaveButton.hidden = false;
+
+        playerList.replaceChildren();
+
+        for (const player of currentPlayers) {
+            const item = document.createElement("li");
+
+            let label = player.name;
+
+            if (player.id === hostId) {
+                label += " (Host)";
+            }
+
+            if (player.id === socket.id) {
+                label += " — You";
+            }
+
+            item.textContent = label;
+            playerList.appendChild(item);
+        }
+
+        if (currentPlayers.length === 0) {
+            const item = document.createElement("li");
+            item.textContent = "No players in room";
+            playerList.appendChild(item);
+        }
+
+        setStatus(
+            `Room ${room.code} · ${currentPlayers.length} player(s)`
+        );
+
+        message(
+            `Room: ${room.code}\n` +
+            `Players: ${currentPlayers.length}\n` +
+            `Host: ${
+                currentPlayers.find(p => p.id === hostId)?.name || "Unknown"
+            }`
+        );
+
+        // Remove remote players who have left.
+        const activeIds = new Set(
+            currentPlayers
+                .filter(p => p.id !== socket.id)
+                .map(p => p.id)
+        );
+
+        for (const id of remotePlayers.keys()) {
+            if (!activeIds.has(id)) {
+                remotePlayers.delete(id);
+            }
+        }
+
+        window.dispatchEvent(
+            new CustomEvent("snipernet:players-updated", {
+                detail: room
+            })
+        );
+    }
+
+    function resetRoom() {
+        currentRoom = null;
+        hostId = null;
+        currentPlayers = [];
+        remotePlayers.clear();
+
+        roomDisplay.textContent = "—";
+        copyButton.disabled = true;
+        leaveButton.hidden = true;
+
+        playerList.replaceChildren();
+
+        const item = document.createElement("li");
+        item.textContent = "Not in a room";
+        playerList.appendChild(item);
+    }
+
+    // Connection events
+    socket.on("connect", () => {
+        updateConnection(true);
+        setStatus("Connected. Host a game or join a room.");
+
+        message("Connected to Sniper Net multiplayer server.");
+    });
+
+    socket.on("disconnect", () => {
+        updateConnection(false);
+        setStatus("Disconnected. Reconnecting...");
+        resetRoom();
+    });
+
+    socket.on("connect_error", error => {
+        updateConnection(false);
+        setStatus("Cannot connect. Check that server.js is running.");
+        message("Connection error: " + error.message);
+    });
+
+    // Hosting
+    function hostRoom(name = playerName()) {
+        if (!socket.connected) {
+            message("The multiplayer server is offline.");
+            return;
+        }
+
+        socket.emit("room:host", { name }, result => {
+            if (!result || !result.ok) {
+                message(result?.error || "Could not create room.");
+                return;
+            }
+
+            renderPlayers(result.room);
+            setStatus(`Room ${result.room.code} created successfully.`);
+        });
+    }
+
+    // Joining
+    function joinRoom(code, name = playerName()) {
+        if (!socket.connected) {
+            message("The multiplayer server is offline.");
+            return;
+        }
+
+        code = String(code || "").trim().toUpperCase();
+
+        if (!code) {
+            message("Enter a room code first.");
+            return;
+        }
+
+        socket.emit(
+            "room:join",
+            { code, name },
+            result => {
+                if (!result || !result.ok) {
+                    message(result?.error || "Could not join room.");
+                    return;
+                }
+
+                renderPlayers(result.room);
+                setStatus(`Joined room ${result.room.code}.`);
+            }
+        );
+    }
+
+    // Room updates arrive from the server.
+    socket.on("room:update", room => {
+        if (currentRoom && room.code === currentRoom) {
+            renderPlayers(room);
+        }
+    });
+
+    socket.on("room:host-changed", () => {
+        setStatus("You are now the room host.");
+        message("The previous host left. Hosting has transferred.");
+    });
+
+    // Remote movement updates.
+    socket.on("player:moved", data => {
+        if (!data || !data.id) return;
+
+        remotePlayers.set(data.id, {
+            x: data.x,
+            y: data.y,
+            z: data.z
+        });
+
+        window.dispatchEvent(
+            new CustomEvent("snipernet:player-moved", {
+                detail: data
+            })
+        );
+    });
+
+    // Lobby buttons
+    hostButton.addEventListener("click", () => {
+        hostRoom();
+    });
+
+    joinButton.addEventListener("click", () => {
+        joinRoom(roomInput.value);
+    });
+
+    leaveButton.addEventListener("click", () => {
+        leaveRoom();
+    });
+
+    function leaveRoom() {
+        if (!currentRoom) {
+            message("You are not in a room.");
+            return;
+        }
+
+        socket.emit("room:leave");
+
+        resetRoom();
+        setStatus("You left the room.");
+        message("You left the multiplayer room.");
+    }
+
+    // Copy room code
+    copyButton.addEventListener("click", async () => {
+        if (!currentRoom) return;
+
+        try {
+            await navigator.clipboard.writeText(currentRoom);
+            message("Copied room code: " + currentRoom);
+        } catch {
+            message("Your room code is: " + currentRoom);
+        }
+    });
+
+    // Command console
+    form.addEventListener("submit", event => {
+        event.preventDefault();
+
+        const raw = commandInput.value.trim();
+        commandInput.value = "";
+        historyIndex = history.length;
+
+        if (!raw) return;
+
+        history.push(raw);
+
+        const parts = raw.split(/\s+/);
+        const action = parts[0].toLowerCase();
+
+        message("> " + raw, "cmd");
+
+        switch (action) {
+            case "help":
+                message(
+                    "Commands:\n" +
+                    "  help              - show this help\n" +
+                    "  host [NAME]       - host a room (name optional)\n" +
+                    "  join ROOMCODE     - join a room by code\n" +
+                    "  name PLAYERNAME   - set your player name\n" +
+                    "  players           - list players in the current room\n" +
+                    "  status            - show connection and room status\n" +
+                    "  leave             - leave the current room\n" +
+                    "  clear             - clear the console output",
+                    "help"
+                );
+                break;
+
+            case "host":
+                hostRoom(parts.slice(1).join(" ") || playerName());
+                break;
+
+            case "join":
+                if (!parts[1]) {
+                    message("Usage: join ROOMCODE", "error");
+                } else {
+                    joinRoom(parts[1]);
+                }
+                break;
+
+            case "name":
+                if (!parts[1]) {
+                    message("Usage: name PLAYERNAME", "error");
+                } else {
+                    nameInput.value = parts.slice(1).join(" ").slice(0, 20);
+                    message("Player name set to: " + nameInput.value);
+                }
+                break;
+
+            case "players":
+                if (!currentRoom) {
+                    message("You are not in a room.", "error");
+                } else {
+                    message(
+                        "Room: " + currentRoom + "\n" +
+                        currentPlayers
+                            .map(p => p.name +
+                                (p.id === hostId ? " (Host)" : ""))
+                            .join("\n")
+                    );
+                }
+                break;
+
+            case "status": {
+                const lines = [
+                    "server: " + SERVER_URL,
+                    "connection: " + (socket.connected ? "online" : "offline")
+                ];
+                if (currentRoom) {
+                    lines.push("room: " + currentRoom);
+                    lines.push("players: " + currentPlayers.length +
+                        (hostId === socket.id ? " (you are the host)" : ""));
+                } else {
+                    lines.push("room: none");
+                }
+                message(lines.join("\n"), "status");
+                break;
+            }
+
+            case "leave":
+                leaveRoom();
+                break;
+
+            case "clear":
+                clearOutput();
+                message("Console cleared.");
+                break;
+
+            default:
+                message(
+                    "Unknown command: " + action + "\n" +
+                    "Type 'help' for available commands.",
+                    "error"
+                );
+        }
+    });
+
+    // Command history navigation (UP/DOWN) inside the console input.
+    commandInput.addEventListener("keydown", event => {
+        if (event.key === "ArrowUp") {
+            event.preventDefault();
+            if (history.length === 0) return;
+            historyIndex = Math.max(0, historyIndex - 1);
+            commandInput.value = history[historyIndex];
+        } else if (event.key === "ArrowDown") {
+            event.preventDefault();
+            if (history.length === 0) return;
+            historyIndex = Math.min(history.length, historyIndex + 1);
+            commandInput.value = historyIndex < history.length
+                ? history[historyIndex]
+                : "";
+        }
+    });
+
+    // Public API for your actual game to use.
+    window.SniperNetMultiplayer = {
+        get connected() {
+            return socket.connected;
+        },
+
+        get roomCode() {
+            return currentRoom;
+        },
+
+        get players() {
+            return currentPlayers.slice();
+        },
+
+        get remotePlayers() {
+            return new Map(remotePlayers);
+        },
+
+        sendPosition(x, y, z = 0) {
+            if (!currentRoom || !socket.connected) return;
+
+            if (![x, y, z].every(
+                value => typeof value === "number" &&
+                         Number.isFinite(value)
+            )) {
+                return;
+            }
+
+            socket.emit("player:move", { x, y, z });
+        },
+
+        leave() {
+            leaveRoom();
+        }
+    };
+
+    updateConnection(socket.connected);
+
+    message("Welcome to Sniper Net Version 5. Type 'help' for commands.");
+})();

@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "servers": [
+    {"name": "TMD-1", "status_url": "https://your-host.com/tmd/status"},
+    {"name": "TMD-2", "status_url": ""}
+  ],
+  "timeout_seconds": 3,
+  "auto_install_helper": true,
+  "helper": {
+    "filename": "sniper_net_helper.py",
+    "url": "https://your-host.com/sniper_net_helper.py",
+    "sha256": "REPLACE_WITH_64_HEX_CHARACTERS_OF_THE_HELPER_FILE",
+    "install_subdir": "helper"
+  }
+}

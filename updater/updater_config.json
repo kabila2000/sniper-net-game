@@ -1,0 +1,5 @@
+{
+  "server": "http://127.0.0.1:51127",
+  "game_file": "sniper_net-5.py",
+  "launch_args": []
+}
